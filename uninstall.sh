@@ -45,8 +45,8 @@ fi
 "${PRIV[@]}" systemctl daemon-reload
 "${PRIV[@]}" rm -rf "$INSTALL_DIR"
 
+CFG_DIR="$(dirname "$PRINTER_CFG")"
 if [[ -n "$PRINTER_CFG" && -f "$PRINTER_CFG" ]]; then
-    CFG_DIR="$(dirname "$PRINTER_CFG")"
     mkdir -p "$BACKUP_DIR"
     cp -a "$PRINTER_CFG" "$BACKUP_DIR/printer.cfg.$(date +%Y%m%d-%H%M%S).preuninstall.bak"
     sed -i '/^[[:space:]]*\[include adxl_toggle\.cfg\][[:space:]]*$/d' "$PRINTER_CFG"
