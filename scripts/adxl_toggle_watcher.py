@@ -267,22 +267,28 @@ def ensure_lines_cli(path, wanted):
 
 
 def ensure_adxl_disabled_cli(path):
-    """Ensure one disabled ADXL include exists above SAVE_CONFIG."""
+    """Ensure exactly one canonical disabled ADXL include exists above SAVE_CONFIG."""
     global PRINTER_CFG
     PRINTER_CFG = path
     with open(path, "r", encoding="utf-8") as f:
         original = f.readlines()
-    updated = normalize_lines(original, [INCLUDE_LINE])
-    updated = [
-        "#" + INCLUDE_LINE + "\n"
-        if ADXL_INCLUDE_RE.match(line.strip()) and not line.startswith("#*#")
-        else line
-        for line in updated
+
+    # Remove every existing active/commented copy outside Klipper's SAVE_CONFIG
+    # generated block. Then insert one canonical disabled line before the marker.
+    cleaned = [
+        line for line in original
+        if line.startswith("#*#") or not ADXL_INCLUDE_RE.match(line.strip())
     ]
+    updated = insert_before_save_config(cleaned, "#" + INCLUDE_LINE)
+
     if updated != original:
         backup_printer_cfg()
-        with open(path, "w", encoding="utf-8") as f:
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.writelines(updated)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
 
 
 def main():
