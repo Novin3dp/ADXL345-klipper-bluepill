@@ -273,13 +273,26 @@ def ensure_adxl_disabled_cli(path):
     with open(path, "r", encoding="utf-8") as f:
         original = f.readlines()
 
-    # Remove every existing active/commented copy outside Klipper's SAVE_CONFIG
-    # generated block. Then insert one canonical disabled line before the marker.
+    marker_idx = save_config_index(original)
+    matches = [
+        (idx, line) for idx, line in enumerate(original)
+        if not line.startswith("#*#") and ADXL_INCLUDE_RE.match(line.strip())
+    ]
+    canonical = "#" + INCLUDE_LINE
+    if (
+        len(matches) == 1
+        and matches[0][0] < marker_idx
+        and matches[0][1].strip() == canonical
+    ):
+        return  # Already correct: preserve whitespace and avoid needless writes.
+
+    # Remove every active/commented copy outside Klipper's generated SAVE_CONFIG
+    # block, then insert exactly one disabled include before the marker.
     cleaned = [
         line for line in original
         if line.startswith("#*#") or not ADXL_INCLUDE_RE.match(line.strip())
     ]
-    updated = insert_before_save_config(cleaned, "#" + INCLUDE_LINE)
+    updated = insert_before_save_config(cleaned, canonical)
 
     if updated != original:
         backup_printer_cfg()
