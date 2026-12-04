@@ -97,4 +97,58 @@ class SaveConfigTest(ToggleTest):
         w.ensure_lines_cli(w.PRINTER_CFG, ["[include adxl_toggle.cfg]", "#[include adxl345.cfg]"])
         self.assertEqual(before, self.read())
 
+class EnsureAdxlDisabledTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "printer.cfg")
+        self.backups = os.path.join(self.dir.name, "backups")
+        w.PRINTER_CFG = self.path
+        w.BACKUP_DIR = self.backups
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, content):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    def read(self):
+        with open(self.path, "r", encoding="utf-8") as f:
+            return f.read()
+
+    def test_inserts_disabled_include_before_save_config(self):
+        self.write("[mcu]\\n" + SAVE)
+        w.ensure_adxl_disabled_cli(self.path)
+        content = self.read()
+        line = "#[include adxl345.cfg]"
+        self.assertEqual(content.count(line), 1)
+        self.assertNotIn("\\n[include adxl345.cfg]\\n", content)
+        self.assertLess(content.index(line), content.index("SAVE_CONFIG"))
+        self.assertIn("z_offset = 3.001", content)
+        self.assertEqual(len(os.listdir(self.backups)), 1)
+
+    def test_normalizes_active_duplicate_and_below_save_config_copies(self):
+        self.write(
+            "[mcu]\\n"
+            "[include adxl345.cfg]\\n"
+            "#[include adxl345.cfg]\\n"
+            + SAVE
+            + "\\n#[include adxl345.cfg]\\n"
+        )
+        w.ensure_adxl_disabled_cli(self.path)
+        content = self.read()
+        line = "#[include adxl345.cfg]"
+        self.assertEqual(content.count("include adxl345.cfg"), 1)
+        self.assertEqual(content.count(line), 1)
+        self.assertNotIn("\\n[include adxl345.cfg]\\n", content)
+        self.assertLess(content.index(line), content.index("SAVE_CONFIG"))
+        self.assertIn("z_offset = 3.001", content)
+
+    def test_is_idempotent(self):
+        self.write("[mcu]\\n" + SAVE)
+        w.ensure_adxl_disabled_cli(self.path)
+        first = self.read()
+        w.ensure_adxl_disabled_cli(self.path)
+        self.assertEqual(self.read(), first)
+        self.assertEqual(len(os.listdir(self.backups)), 1)
 
