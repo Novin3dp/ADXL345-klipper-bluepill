@@ -3,11 +3,7 @@
 # Supports ordinary Klipper hosts and FlyOS-Fast (root-only, persistent /data).
 set -euo pipefail
 
-REPO_URL="https://github.com/Novin3dp/ADXL345-klipper-bluepill"
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICE="adxl-toggle-watcher.service"
-ASSUME_YES=0
-[[ "${1:-}" == "--yes" || "${1:-}" == "-y" ]] && ASSUME_YES=1
 
 log()  { printf '\n[ADXL Toggle] %s\n' "$*"; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -20,6 +16,7 @@ if [[ -r /etc/os-release ]]; then
     OS_ID="${ID:-}"
     OS_ID_LIKE="${ID_LIKE:-}"
 fi
+
 IS_FLYOS=0
 if [[ "$OS_ID" == "flyos-fast" || "$OS_ID" == "flyos" || " $OS_ID_LIKE " == *" flyos "* ]]; then
     IS_FLYOS=1
@@ -63,18 +60,12 @@ fi
 CFG_DIR="$(dirname "$PRINTER_CFG")"
 
 command -v systemctl >/dev/null || fail "systemd is required."
-if ! command -v python3 >/dev/null; then
-    if [[ "$IS_FLYOS" -eq 1 ]]; then
-        fail "python3 is missing. FlyOS installer will not invoke apt or modify the OS package image."
-    fi
-    log "Installing python3"
-    sudo apt-get update
-    sudo apt-get install -y python3
-fi
+command -v python3 >/dev/null || fail "python3 is required."
+[[ -f "$(dirname "$0")/klipper/adxl_toggle.cfg" ]] || fail "Repository files not found. Run the repository installer, not a copied standalone script."
 
-[[ -f "$PROJECT_DIR/klipper/adxl_toggle.cfg" ]] || fail "Repository files not found in $PROJECT_DIR. Use install-flyos.sh for one-command installation."
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# ---- backup before modifying any user config -------------------------------
+# ---- backup before modifying user configuration ----------------------------
 log "Backing up printer.cfg"
 mkdir -p "$BACKUP_DIR"
 cp -a "$PRINTER_CFG" "$BACKUP_DIR/printer.cfg.$(date +%Y%m%d-%H%M%S).preinstall.bak"
@@ -109,142 +100,34 @@ else
     log "Existing adxl345.cfg found; leaving it untouched."
 fi
 
-# Keep exactly one ADXL include disabled until the Blue Pill serial and wiring are verified.
-log "Ensuring '#[include adxl345.cfg]' exists exactly once before SAVE_CONFIG"
+# ---- guarantee the sensor include is present but disabled ------------------
+log "Ensuring exactly one '#[include adxl345.cfg]' before SAVE_CONFIG"
 python3 "$PROJECT_DIR/scripts/adxl_toggle_watcher.py" --ensure-adxl-disabled "$PRINTER_CFG"
 
-# Verify the postcondition instead of silently completing with a missing include.
-disabled_count="$(grep -Ec '^[[:space:]]*#[[:space:]]*\[include adxl345\.cfg\][[:space:]]*
-log "Installing watcher into $INSTALL_DIR"
-"${PRIV[@]}" mkdir -p "$INSTALL_DIR/scripts"
-"${PRIV[@]}" install -m 755 "$PROJECT_DIR/scripts/adxl_toggle_watcher.py" \
-    "$INSTALL_DIR/scripts/adxl_toggle_watcher.py"
+python3 - "$PRINTER_CFG" <<'PY'
+import re
+import sys
 
-SERVICE_TMP="$(mktemp)"
-sed \
-    -e "s|__ADXL_USER__|$USER_NAME|g" \
-    -e "s|__ADXL_USER_HOME__|$USER_HOME|g" \
-    -e "s|__ADXL_PRINTER_CFG__|$PRINTER_CFG|g" \
-    -e "s|__ADXL_BACKUP_DIR__|$BACKUP_DIR|g" \
-    -e "s|__ADXL_INSTALL_DIR__|$INSTALL_DIR|g" \
-    "$PROJECT_DIR/services/$SERVICE" > "$SERVICE_TMP"
-"${PRIV[@]}" install -m 644 "$SERVICE_TMP" "/etc/systemd/system/$SERVICE"
-rm -f "$SERVICE_TMP"
+path = sys.argv[1]
+active = []
+disabled = []
+with open(path, "r", encoding="utf-8") as stream:
+    for number, line in enumerate(stream, 1):
+        if line.startswith("#*#"):
+            continue
+        stripped = line.strip()
+        if stripped == "[include adxl345.cfg]":
+            active.append(number)
+        elif re.fullmatch(r"#\s*\[include adxl345\.cfg\]\s*", stripped):
+            disabled.append(number)
 
-"${PRIV[@]}" systemctl daemon-reload
-"${PRIV[@]}" systemctl enable --now "$SERVICE"
-
-# ---- restart Klipper only if Moonraker confirms an idle printer -------------
-print_state="$(python3 - <<'PY'
-import json
-import urllib.request
-try:
-    with urllib.request.urlopen(
-        "http://127.0.0.1:7125/printer/objects/query?print_stats", timeout=3
-    ) as response:
-        payload = json.load(response)
-    state = payload.get("result", {}).get("status", {}).get("print_stats", {}).get("state")
-    print(state or "unknown")
-except Exception:
-    print("unknown")
+if len(disabled) != 1 or active:
+    raise SystemExit(
+        "ERROR: expected exactly one disabled '#[include adxl345.cfg]' "
+        f"and no active include; found disabled={disabled}, active={active}"
+    )
+print(f"Verified disabled ADXL include at printer.cfg line {disabled[0]}.")
 PY
-)"
-case "$print_state" in
-    standby|complete|cancelled|error|idle)
-        log "Printer state is '$print_state'; restarting Klipper to load macros."
-        "${PRIV[@]}" systemctl restart klipper
-        ;;
-    printing|paused)
-        log "A print is $print_state. Klipper was NOT restarted; restart it when the printer is idle."
-        ;;
-    *)
-        log "Could not verify an idle printer state (reported '$print_state'). Klipper was NOT restarted."
-        log "After confirming no print is active, run: systemctl restart klipper"
-        ;;
-esac
-
-cat <<MSG
-
-ADXL Toggle installation finished.
-Platform:        $([[ "$IS_FLYOS" -eq 1 ]] && echo FlyOS || echo Linux)
-Config:          $PRINTER_CFG
-Install dir:     $INSTALL_DIR
-Backups:         $BACKUP_DIR
-Service:         systemctl status $SERVICE --no-pager
-Blue Pill path:  $CFG_DIR/adxl345.cfg
-
-The ADXL include is disabled by default.
-After flashing/connecting the STM32F103 Blue Pill, check its /dev/serial/by-id path,
-update serial: in adxl345.cfg, then run ENABLE_ADXL from the Klipper console.
-MSG
- "$PRINTER_CFG" || true)"
-active_count="$(grep -Ec '^[[:space:]]*\[include adxl345\.cfg\][[:space:]]*
-log "Installing watcher into $INSTALL_DIR"
-"${PRIV[@]}" mkdir -p "$INSTALL_DIR/scripts"
-"${PRIV[@]}" install -m 755 "$PROJECT_DIR/scripts/adxl_toggle_watcher.py" \
-    "$INSTALL_DIR/scripts/adxl_toggle_watcher.py"
-
-SERVICE_TMP="$(mktemp)"
-sed \
-    -e "s|__ADXL_USER__|$USER_NAME|g" \
-    -e "s|__ADXL_USER_HOME__|$USER_HOME|g" \
-    -e "s|__ADXL_PRINTER_CFG__|$PRINTER_CFG|g" \
-    -e "s|__ADXL_BACKUP_DIR__|$BACKUP_DIR|g" \
-    -e "s|__ADXL_INSTALL_DIR__|$INSTALL_DIR|g" \
-    "$PROJECT_DIR/services/$SERVICE" > "$SERVICE_TMP"
-"${PRIV[@]}" install -m 644 "$SERVICE_TMP" "/etc/systemd/system/$SERVICE"
-rm -f "$SERVICE_TMP"
-
-"${PRIV[@]}" systemctl daemon-reload
-"${PRIV[@]}" systemctl enable --now "$SERVICE"
-
-# ---- restart Klipper only if Moonraker confirms an idle printer -------------
-print_state="$(python3 - <<'PY'
-import json
-import urllib.request
-try:
-    with urllib.request.urlopen(
-        "http://127.0.0.1:7125/printer/objects/query?print_stats", timeout=3
-    ) as response:
-        payload = json.load(response)
-    state = payload.get("result", {}).get("status", {}).get("print_stats", {}).get("state")
-    print(state or "unknown")
-except Exception:
-    print("unknown")
-PY
-)"
-case "$print_state" in
-    standby|complete|cancelled|error|idle)
-        log "Printer state is '$print_state'; restarting Klipper to load macros."
-        "${PRIV[@]}" systemctl restart klipper
-        ;;
-    printing|paused)
-        log "A print is $print_state. Klipper was NOT restarted; restart it when the printer is idle."
-        ;;
-    *)
-        log "Could not verify an idle printer state (reported '$print_state'). Klipper was NOT restarted."
-        log "After confirming no print is active, run: systemctl restart klipper"
-        ;;
-esac
-
-cat <<MSG
-
-ADXL Toggle installation finished.
-Platform:        $([[ "$IS_FLYOS" -eq 1 ]] && echo FlyOS || echo Linux)
-Config:          $PRINTER_CFG
-Install dir:     $INSTALL_DIR
-Backups:         $BACKUP_DIR
-Service:         systemctl status $SERVICE --no-pager
-Blue Pill path:  $CFG_DIR/adxl345.cfg
-
-The ADXL include is disabled by default.
-After flashing/connecting the STM32F103 Blue Pill, check its /dev/serial/by-id path,
-update serial: in adxl345.cfg, then run ENABLE_ADXL from the Klipper console.
-MSG
- "$PRINTER_CFG" || true)"
-if [[ "$disabled_count" -ne 1 || "$active_count" -ne 0 ]]; then
-    fail "Could not ensure exactly one disabled [include adxl345.cfg] in $PRINTER_CFG. No sensor enable was performed."
-fi
 
 # ---- install watcher and systemd service -----------------------------------
 log "Installing watcher into $INSTALL_DIR"
@@ -270,6 +153,7 @@ rm -f "$SERVICE_TMP"
 print_state="$(python3 - <<'PY'
 import json
 import urllib.request
+
 try:
     with urllib.request.urlopen(
         "http://127.0.0.1:7125/printer/objects/query?print_stats", timeout=3
@@ -281,6 +165,7 @@ except Exception:
     print("unknown")
 PY
 )"
+
 case "$print_state" in
     standby|complete|cancelled|error|idle)
         log "Printer state is '$print_state'; restarting Klipper to load macros."
