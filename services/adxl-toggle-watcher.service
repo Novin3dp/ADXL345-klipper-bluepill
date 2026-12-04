@@ -5,7 +5,7 @@ Wants=moonraker.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /opt/novin3dp-adxl-toggle/scripts/adxl_toggle_watcher.py
+ExecStart=/usr/bin/python3 __ADXL_INSTALL_DIR__/scripts/adxl_toggle_watcher.py
 Restart=always
 RestartSec=2
 User=__ADXL_USER__
